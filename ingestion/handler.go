@@ -1,7 +1,9 @@
 package ingestion
 
 import (
+	_ "embed"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,6 +13,9 @@ import (
 	"github.com/conversion-ai/intent-signal-orchestrator/store"
 	"github.com/conversion-ai/intent-signal-orchestrator/workflow"
 )
+
+//go:embed static/dashboard.html
+var dashboardHTML []byte
 
 // Handler holds the HTTP handlers for the signal ingestion API.
 type Handler struct {
@@ -28,10 +33,18 @@ func NewHandler(orch *workflow.Orchestrator, convStore *store.ConversionStore) *
 
 // RegisterRoutes attaches all HTTP handlers to the given ServeMux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	// Dashboard UI
+	mux.HandleFunc("GET /", h.ServeDashboard)
+
+	// API endpoints
 	mux.HandleFunc("GET /health", h.Health)
 	mux.HandleFunc("POST /api/v1/events", h.IngestEvent)
 	mux.HandleFunc("POST /api/v1/convert", h.MarkConverted)
 	mux.HandleFunc("GET /api/v1/status/{event_id}", h.GetStatus)
+	mux.HandleFunc("GET /api/v1/workflows", h.ListWorkflows)
+
+	// SSE real-time stream
+	mux.HandleFunc("GET /api/v1/stream", h.StreamSSE)
 }
 
 // Health is a simple liveness probe.
@@ -141,6 +154,11 @@ func (h *Handler) MarkConverted(w http.ResponseWriter, r *http.Request) {
 
 	h.store.MarkConverted(req.UserID)
 
+	// Broadcast conversion to connected dashboard clients so any active
+	// workflow cards for this user show an immediate "converted" indicator,
+	// not just when the grace period ends and the conversion check runs.
+	h.orchestrator.BroadcastConversion(req.UserID)
+
 	slog.Info("user marked as converted via API",
 		"user_id", req.UserID,
 	)
@@ -219,5 +237,90 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(data); err != nil {
 		slog.Error("failed to write JSON response", "error", err)
+	}
+}
+
+// ServeDashboard serves the embedded HTML dashboard at GET /.
+// The HTML is compiled into the binary via go:embed — no file serving needed at runtime.
+func (h *Handler) ServeDashboard(w http.ResponseWriter, r *http.Request) {
+	// Only serve dashboard at exact root path
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(dashboardHTML)
+}
+
+// ListWorkflows returns all tracked workflow states as a JSON array.
+// GET /api/v1/workflows
+// Used by the dashboard for initial state hydration on page load.
+func (h *Handler) ListWorkflows(w http.ResponseWriter, r *http.Request) {
+	states := h.orchestrator.ListWorkflows()
+	if states == nil {
+		states = make([]*models.WorkflowState, 0)
+	}
+	writeJSON(w, http.StatusOK, models.APIResponse{
+		Status: "ok",
+		Data:   states,
+	})
+}
+
+// StreamSSE implements Server-Sent Events for real-time workflow monitoring.
+// GET /api/v1/stream
+//
+// Design rationale:
+//   - SSE over WebSockets: unidirectional (server→client) is all we need,
+//     zero external dependencies, native browser EventSource support.
+//   - Each connected client subscribes to the EventBus and receives JSON
+//     payloads for every workflow state transition.
+//   - On client disconnect (context cancelled), we unsubscribe to prevent leaks.
+func (h *Handler) StreamSSE(w http.ResponseWriter, r *http.Request) {
+	// SSE requires the ResponseWriter to support flushing
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "SSE not supported", http.StatusInternalServerError)
+		return
+	}
+
+	// Set SSE headers — these tell the browser to keep the connection open
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+
+	// Subscribe to the event bus
+	eventBus := h.orchestrator.GetEventBus()
+	ch := eventBus.Subscribe()
+	defer eventBus.Unsubscribe(ch)
+
+	slog.Info("SSE client connected", "remote", r.RemoteAddr)
+
+	// Send initial keepalive so the browser knows the connection is established
+	fmt.Fprintf(w, "event: connected\ndata: {\"status\":\"connected\"}\n\n")
+	flusher.Flush()
+
+	// Stream events until client disconnects
+	for {
+		select {
+		case update, ok := <-ch:
+			if !ok {
+				// Channel closed — bus shut down
+				return
+			}
+			data, err := json.Marshal(update)
+			if err != nil {
+				slog.Error("failed to marshal SSE event", "error", err)
+				continue
+			}
+			// SSE format: "data: {json}\n\n"
+			fmt.Fprintf(w, "event: workflow_update\ndata: %s\n\n", data)
+			flusher.Flush()
+
+		case <-r.Context().Done():
+			// Client disconnected
+			slog.Info("SSE client disconnected", "remote", r.RemoteAddr)
+			return
+		}
 	}
 }

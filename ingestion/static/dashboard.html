@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Intent-Signal Orchestrator — Conversion.ai</title>
+<meta name="description" content="Real-time revenue automation dashboard — Conversion.ai GTM Engineering">
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>
+tailwind.config={theme:{extend:{fontFamily:{sans:['Inter','system-ui','sans-serif'],mono:['JetBrains Mono','monospace']}}}}
+</script>
+<style>
+*{box-sizing:border-box}
+body{font-family:'Inter',system-ui,sans-serif;background:#111113;color:#d4d4d8}
+.card{background:#1a1a1f;border:1px solid #27272a;border-radius:12px}
+.card-inner{background:#18181b;border:1px solid #27272a;border-radius:8px}
+.input{background:#18181b;border:1px solid #3f3f46;border-radius:8px;color:#fafafa;padding:8px 12px;font-size:13px;width:100%;outline:none;transition:border .15s}
+.input:focus{border-color:#71717a}
+select.input{-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%2371717a'%3E%3Cpath d='M6 8L1 3h10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+.btn-primary{background:#fafafa;color:#09090b;font-weight:600;padding:8px 16px;border-radius:8px;font-size:13px;border:none;cursor:pointer;transition:all .15s;width:100%}
+.btn-primary:hover{background:#e4e4e7;transform:translateY(-1px)}
+.btn-primary:active{transform:translateY(0)}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed;transform:none}
+.btn-outline{background:transparent;color:#a1a1aa;border:1px solid #3f3f46;border-radius:8px;padding:6px 14px;font-size:12px;font-weight:500;cursor:pointer;transition:all .15s}
+.btn-outline:hover{border-color:#71717a;color:#fafafa}
+.label{font-size:11px;color:#71717a;text-transform:uppercase;letter-spacing:.05em;font-weight:500;margin-bottom:4px;display:block}
+.badge{font-size:11px;font-weight:500;padding:2px 8px;border-radius:20px;display:inline-flex;align-items:center;gap:4px}
+.badge-active{background:#18181b;color:#a78bfa;border:1px solid #2e1065}
+.badge-done{background:#18181b;color:#4ade80;border:1px solid #14532d}
+.badge-converted{background:#18181b;color:#38bdf8;border:1px solid #0c4a6e}
+.badge-failed{background:#18181b;color:#f87171;border:1px solid #7f1d1d}
+.stat-num{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.animate-in{animation:fadeUp .3s ease-out}
+.pulse{animation:pulse 2s ease-in-out infinite}
+.step-pill{font-size:11px;padding:3px 8px;border-radius:6px;font-weight:500;white-space:nowrap}
+.step-pending{background:#27272a;color:#52525b}
+.step-active{background:#2e1065;color:#a78bfa}
+.step-done{background:#14532d;color:#4ade80}
+.step-converted{background:#0c4a6e;color:#38bdf8}
+.step-failed{background:#7f1d1d;color:#f87171}
+::-webkit-scrollbar{width:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#27272a;border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:#3f3f46}
+</style>
+</head>
+<body class="min-h-screen antialiased">
+
+<!-- Header -->
+<header class="border-b border-zinc-800 px-6 py-3 sticky top-0 z-50" style="background:#111113">
+  <div class="max-w-7xl mx-auto flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-7 h-7 rounded-md bg-white flex items-center justify-center">
+        <span class="text-black text-xs font-bold">IO</span>
+      </div>
+      <span class="text-sm font-semibold text-zinc-100">Intent-Signal Orchestrator</span>
+      <span class="text-xs text-zinc-600 hidden sm:inline">·</span>
+      <span class="text-xs text-zinc-600 hidden sm:inline">Conversion.ai</span>
+    </div>
+    <div class="flex items-center gap-3">
+      <div class="flex items-center gap-1.5 text-xs" id="sse-status">
+        <span class="w-1.5 h-1.5 rounded-full bg-amber-500 pulse" id="sse-dot"></span>
+        <span id="sse-label" class="text-zinc-500">Connecting</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- Main -->
+<div class="max-w-7xl mx-auto px-6 py-5 space-y-5">
+
+  <!-- Top Row: Stats + Actions -->
+  <div class="grid grid-cols-12 gap-4">
+    <!-- Stats -->
+    <div class="col-span-12 md:col-span-7 grid grid-cols-4 gap-3">
+      <div class="card p-4">
+        <p class="label">Active</p>
+        <p class="stat-num text-zinc-100" id="stat-active">0</p>
+      </div>
+      <div class="card p-4">
+        <p class="label">Completed</p>
+        <p class="stat-num text-emerald-400" id="stat-completed">0</p>
+      </div>
+      <div class="card p-4">
+        <p class="label">Converted</p>
+        <p class="stat-num text-sky-400" id="stat-converted">0</p>
+      </div>
+      <div class="card p-4">
+        <p class="label">Failed</p>
+        <p class="stat-num text-red-400" id="stat-failed">0</p>
+      </div>
+    </div>
+
+    <!-- Simulate + Convert (compact row) -->
+    <div class="col-span-12 md:col-span-5 card p-4">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-xs font-semibold text-zinc-300">Simulate Event</p>
+        <p class="text-xs font-semibold text-zinc-500" id="sim-eid"></p>
+      </div>
+      <div class="flex gap-2 mb-2">
+        <select id="sim-signal" class="input flex-1">
+          <option value="pricing_page_visit">Pricing Page Visit</option>
+          <option value="demo_page_view">Demo Page View</option>
+          <option value="feature_page_view">Feature Page View</option>
+          <option value="blog_deep_read">Blog Deep Read</option>
+        </select>
+        <input id="sim-email" type="email" value="lokesh@conversion.ai" class="input flex-1" placeholder="email">
+      </div>
+      <div class="flex gap-2">
+        <button id="btn-fire" onclick="fireEvent()" class="btn-primary flex-1">Fire Signal →</button>
+        <div class="flex gap-1.5 items-center flex-1">
+          <input id="convert-uid" type="text" placeholder="user-id to convert" class="input flex-1" style="padding:7px 10px">
+          <button id="btn-convert" onclick="convertUser()" class="btn-outline whitespace-nowrap">Convert</button>
+        </div>
+      </div>
+      <p id="fire-result" class="mt-2 text-xs hidden"></p>
+      <p id="convert-result" class="mt-1 text-xs hidden"></p>
+    </div>
+  </div>
+
+  <!-- Main Content: Feed + Email Console -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- Workflow Feed -->
+    <section class="lg:col-span-7">
+      <div class="card p-4 flex flex-col" style="min-height:420px">
+        <div class="flex items-center justify-between mb-4">
+          <p class="text-xs font-semibold text-zinc-300">Live Workflow Feed</p>
+          <p class="text-xs text-zinc-600" id="feed-count">0 workflows</p>
+        </div>
+        <div id="workflow-feed" class="flex-1 overflow-y-auto space-y-2 max-h-[55vh]">
+          <div id="empty-state" class="flex flex-col items-center justify-center h-40 text-zinc-600">
+            <p class="text-sm mb-1">No workflows yet</p>
+            <p class="text-xs">Click "Fire Signal" to start</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Email Console -->
+    <section class="lg:col-span-5">
+      <div class="card p-4 flex flex-col" style="min-height:420px">
+        <div class="flex items-center justify-between mb-4">
+          <p class="text-xs font-semibold text-zinc-300">AI Email Output</p>
+          <p class="text-xs text-zinc-600" id="email-count">0 emails</p>
+        </div>
+        <div id="email-console" class="flex-1 overflow-y-auto max-h-[55vh] space-y-3">
+          <div id="email-empty" class="flex flex-col items-center justify-center h-40 text-zinc-600">
+            <p class="text-sm mb-1">No emails generated yet</p>
+            <p class="text-xs">Emails appear after workflow completes</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Architecture Context -->
+  <details class="card p-4">
+    <summary class="text-xs font-semibold text-zinc-300 cursor-pointer select-none flex items-center gap-2">
+      <span class="text-zinc-500">▸</span> Why This Matters — Architecture & Temporal Context
+    </summary>
+    <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-zinc-400 leading-relaxed">
+      <div>
+        <p class="text-zinc-300 font-medium mb-2">Why Conversion.ai Needs This</p>
+        <p>Most SaaS revenue is lost in the "dark funnel" — users who show high intent (pricing page, demo page) but leave without converting. This orchestrator detects those signals in real-time and automatically generates personalized re-engagement within minutes, not days.</p>
+        <p class="mt-2">The grace period prevents annoying users who were about to convert anyway — a critical UX safeguard that most marketing automation tools lack.</p>
+      </div>
+      <div>
+        <p class="text-zinc-300 font-medium mb-2">Where Temporal Fits In</p>
+        <p>This system simulates <span class="text-zinc-200">Temporal.io's durable execution model</span> using goroutines + state machines. In production, each workflow would be a Temporal workflow with:</p>
+        <ul class="mt-1 space-y-1 list-disc list-inside text-zinc-500">
+          <li>Automatic retries with backoff</li>
+          <li>Durable state across restarts</li>
+          <li>Workflow versioning for zero-downtime deploys</li>
+          <li>Visibility API for debugging</li>
+        </ul>
+        <p class="mt-2">The goroutine-per-workflow pattern here mirrors Temporal's worker model — each workflow runs independently with its own state machine.</p>
+      </div>
+      <div>
+        <p class="text-zinc-300 font-medium mb-2">MCP / Jasper Integration</p>
+        <p>The tool registry implements the <span class="text-zinc-200">Model Context Protocol (MCP)</span> pattern used by Jasper's AI platform. Each tool is a self-contained unit with typed inputs/outputs:</p>
+        <ul class="mt-1 space-y-1 list-disc list-inside text-zinc-500">
+          <li><code class="font-mono text-zinc-400">get-brand-voice</code> → CMS/brand API</li>
+          <li><code class="font-mono text-zinc-400">generate-email</code> → LLM with brand context</li>
+        </ul>
+        <p class="mt-2">This agentic pattern lets us chain AI tools reliably, with retry logic wrapping each call independently.</p>
+      </div>
+    </div>
+  </details>
+
+</div>
+
+<script>
+const workflows = {};
+const renderedEmails = new Set(); // Track which event IDs already have emails rendered
+let eventCounter = 0;
+let emailCount = 0;
+const STEPS = ['pending','grace_period','conversion_check','tool_calling','delivery','completed'];
+const STEP_LABELS = {pending:'Pending',grace_period:'Grace',conversion_check:'Check',tool_calling:'AI Tools',delivery:'Deliver',completed:'Done',converted:'Converted',failed:'Failed'};
+
+function genEventId() {
+  return `evt-${String(++eventCounter).padStart(3,'0')}-${Date.now().toString(36).slice(-4)}`;
+}
+document.getElementById('sim-eid').textContent = genEventId();
+
+// ── Fire Event ─────────────────────────────────────────
+async function fireEvent() {
+  const btn = document.getElementById('btn-fire');
+  const result = document.getElementById('fire-result');
+  const eid = document.getElementById('sim-eid').textContent;
+  const userId = 'user-' + document.getElementById('sim-email').value.split('@')[0];
+  const payload = {
+    event_id: eid,
+    user_id: userId,
+    email: document.getElementById('sim-email').value,
+    signal: document.getElementById('sim-signal').value
+  };
+  btn.disabled = true; btn.textContent = 'Sending...';
+  try {
+    const res = await fetch('/api/v1/events', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const data = await res.json();
+    result.classList.remove('hidden');
+    result.className = res.ok ? 'mt-2 text-xs text-emerald-400' : 'mt-2 text-xs text-red-400';
+    result.textContent = res.ok ? `✓ Dispatched ${eid}` : `✗ ${data.message}`;
+    // Auto-fill the convert field so users can quickly test the conversion flow
+    if (res.ok) document.getElementById('convert-uid').value = userId;
+  } catch(e) {
+    result.classList.remove('hidden');
+    result.className = 'mt-2 text-xs text-red-400';
+    result.textContent = `✗ ${e.message}`;
+  }
+  btn.disabled = false; btn.textContent = 'Fire Signal →';
+  document.getElementById('sim-eid').textContent = genEventId();
+  setTimeout(() => result.classList.add('hidden'), 4000);
+}
+
+// ── Convert User (from top bar input) ──────────────────
+async function convertUser() {
+  const uid = document.getElementById('convert-uid').value.trim();
+  const result = document.getElementById('convert-result');
+  if (!uid) {
+    result.classList.remove('hidden');
+    result.className = 'mt-1 text-xs text-amber-400';
+    result.textContent = '⚠ Enter a user-id first';
+    setTimeout(() => result.classList.add('hidden'), 3000);
+    return;
+  }
+  const btn = document.getElementById('btn-convert');
+  btn.disabled = true; btn.textContent = 'Converting...';
+  await doConvert(uid, result);
+  btn.disabled = false; btn.textContent = 'Convert';
+}
+
+// ── Convert User (from inline card button) ─────────────
+async function convertWorkflow(uid) {
+  const result = document.getElementById('convert-result');
+  await doConvert(uid, result);
+}
+
+async function doConvert(uid, resultEl) {
+  try {
+    const res = await fetch('/api/v1/convert', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:uid})});
+    const data = await res.json();
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      resultEl.className = res.ok ? 'mt-1 text-xs text-emerald-400' : 'mt-1 text-xs text-red-400';
+      resultEl.textContent = res.ok ? `✓ Converted ${uid} — will take effect after grace period` : `✗ ${data.message}`;
+      setTimeout(() => resultEl.classList.add('hidden'), 4000);
+    }
+  } catch(e) {
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      resultEl.className = 'mt-1 text-xs text-red-400';
+      resultEl.textContent = `✗ ${e.message}`;
+      setTimeout(() => resultEl.classList.add('hidden'), 3000);
+    }
+  }
+}
+
+// ── Render Workflow ────────────────────────────────────
+function renderWorkflowCard(wf) {
+  const feed = document.getElementById('workflow-feed');
+  document.getElementById('empty-state')?.remove();
+  let card = document.getElementById(`wf-${wf.event_id}`);
+  const isNew = !card;
+  if (isNew) {
+    card = document.createElement('div');
+    card.id = `wf-${wf.event_id}`;
+    card.className = 'card-inner p-3 animate-in';
+    feed.prepend(card);
+  }
+
+  const stepIdx = STEPS.indexOf(wf.step);
+  const isFinal = ['completed','converted','failed'].includes(wf.step);
+  const isConverted = wf.step === 'converted';
+  const isConvertPending = wf.converting; // user clicked convert, waiting for grace to end
+
+  let badgeCls = 'badge-active';
+  let badgeText = STEP_LABELS[wf.step] || wf.step;
+  if (wf.step === 'completed') badgeCls = 'badge-done';
+  else if (wf.step === 'converted') badgeCls = 'badge-converted';
+  else if (wf.step === 'failed') badgeCls = 'badge-failed';
+
+  // Build step pills — visual progression indicator
+  const pills = STEPS.map((s, i) => {
+    let cls = 'step-pending';
+    if (isConverted) {
+      // Converted: show first 3 steps (pending → grace → check) as blue/converted
+      if (i <= 2) cls = 'step-converted';
+      else cls = 'step-pending';
+    } else if (wf.step === 'failed') {
+      cls = i <= Math.max(0, stepIdx) ? 'step-failed' : 'step-pending';
+    } else if (isFinal && wf.step === 'completed') {
+      cls = 'step-done';
+    } else if (i < stepIdx) {
+      cls = 'step-done';
+    } else if (i === stepIdx && !isFinal) {
+      cls = 'step-active';
+    }
+    return `<span class="step-pill ${cls}">${STEP_LABELS[s]}</span>`;
+  }).join('');
+
+  // Show inline convert button during grace period so users can test conversion with one click
+  const showConvertBtn = (wf.step === 'grace_period') && wf.user_id && !isConvertPending;
+  const showConvertingLabel = isConvertPending && wf.step === 'grace_period';
+
+  card.innerHTML = `
+    <div class="flex items-center justify-between mb-2">
+      <div>
+        <span class="text-xs font-mono text-zinc-300">${wf.event_id}</span>
+        <span class="text-xs text-zinc-600 ml-2">${wf.user_id}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        ${showConvertBtn ? `<button onclick="convertWorkflow('${wf.user_id}')" class="btn-outline" style="padding:2px 8px;font-size:11px">Convert Now</button>` : ''}
+        ${showConvertingLabel ? `<span class="text-xs text-sky-400">⏳ Converting...</span>` : ''}
+        <span class="badge ${badgeCls}">${isFinal ? '' : '<span class="w-1 h-1 rounded-full bg-current pulse"></span>'}${badgeText}</span>
+      </div>
+    </div>
+    <div class="flex items-center gap-1 flex-wrap">${pills}</div>
+    <p class="text-xs text-zinc-600 mt-1.5">${wf.signal.replace(/_/g, ' ')}</p>
+    ${wf.error ? `<p class="text-xs text-red-400 mt-1">${wf.error}</p>` : ''}
+  `;
+  updateStats();
+}
+
+// ── Render Email ───────────────────────────────────────
+function renderEmail(draft, eventId) {
+  // Deduplicate — only render one email per event
+  if (renderedEmails.has(eventId)) return;
+  renderedEmails.add(eventId);
+
+  const el = document.createElement('div');
+  const con = document.getElementById('email-console');
+  document.getElementById('email-empty')?.remove();
+  emailCount++;
+  document.getElementById('email-count').textContent = `${emailCount} email${emailCount>1?'s':''}`;
+  el.className = 'card-inner p-3 animate-in';
+  el.innerHTML = `
+    <div class="flex items-center justify-between mb-2">
+      <span class="text-xs font-mono text-zinc-400">${eventId}</span>
+      <span class="text-xs text-zinc-600">${new Date().toLocaleTimeString()}</span>
+    </div>
+    <p class="text-xs text-zinc-500 mb-0.5">To: ${draft.to}</p>
+    <p class="text-[13px] font-medium text-zinc-200 mb-2">${draft.subject}</p>
+    <pre class="text-xs text-zinc-400 whitespace-pre-wrap bg-zinc-900 rounded-md p-3 max-h-44 overflow-y-auto font-mono leading-relaxed border border-zinc-800">${draft.body}</pre>
+  `;
+  con.prepend(el);
+}
+
+// ── Stats ──────────────────────────────────────────────
+function updateStats() {
+  let a=0,c=0,cv=0,f=0;
+  Object.values(workflows).forEach(w => {
+    const s = w.step;
+    if (s==='completed') c++;
+    else if (s==='converted') cv++;
+    else if (s==='failed') f++;
+    else a++;
+  });
+  document.getElementById('stat-active').textContent = a;
+  document.getElementById('stat-completed').textContent = c;
+  document.getElementById('stat-converted').textContent = cv;
+  document.getElementById('stat-failed').textContent = f;
+  document.getElementById('feed-count').textContent = `${Object.keys(workflows).length} workflows`;
+}
+
+// ── SSE ────────────────────────────────────────────────
+let eventSource = null;
+
+function connectSSE() {
+  // Close existing connection if any
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+
+  const es = new EventSource('/api/v1/stream');
+  eventSource = es;
+  const dot = document.getElementById('sse-dot');
+  const label = document.getElementById('sse-label');
+
+  es.addEventListener('connected', () => {
+    dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 pulse';
+    label.textContent = 'Live'; label.className = 'text-emerald-400';
+    // On reconnect, reload all workflow state to recover any missed events
+    loadInitialState();
+  });
+
+  es.addEventListener('workflow_update', (e) => {
+    try {
+      const u = JSON.parse(e.data);
+
+      // Handle user-level conversion broadcast (not tied to specific event)
+      if (u.step === 'user_converted') {
+        // Mark all active workflows for this user as "converting" for visual feedback
+        Object.values(workflows).forEach(wf => {
+          if (wf.user_id === u.user_id && !['completed','converted','failed'].includes(wf.step)) {
+            wf.converting = true;
+            renderWorkflowCard(wf);
+          }
+        });
+        return;
+      }
+
+      // Normal workflow state update
+      if (!workflows[u.event_id]) {
+        workflows[u.event_id] = u;
+      } else {
+        // Preserve local state flags (like converting) when merging SSE updates
+        const prev = workflows[u.event_id];
+        workflows[u.event_id] = { ...u, converting: prev.converting };
+      }
+      renderWorkflowCard(workflows[u.event_id]);
+
+      // Render email if this update carries an email draft
+      if (u.email_draft) {
+        renderEmail(u.email_draft, u.event_id);
+      }
+    } catch(err) {
+      console.error('SSE parse error:', err, e.data);
+    }
+  });
+
+  es.onerror = () => {
+    dot.className = 'w-1.5 h-1.5 rounded-full bg-red-400 pulse';
+    label.textContent = 'Reconnecting'; label.className = 'text-red-400';
+    // EventSource auto-reconnects; on reconnect the 'connected' event
+    // will fire and trigger loadInitialState() to recover missed events
+  };
+}
+
+// ── Initial Load ───────────────────────────────────────
+async function loadInitialState() {
+  try {
+    const res = await fetch('/api/v1/workflows');
+    const data = await res.json();
+    if (data.data && Array.isArray(data.data)) {
+      data.data.forEach(wf => {
+        const mapped = {event_id:wf.event_id, user_id:wf.user_id, signal:wf.signal, step:wf.current_step};
+        // Preserve local state flags if already tracked
+        if (workflows[wf.event_id]) {
+          mapped.converting = workflows[wf.event_id].converting;
+        }
+        workflows[wf.event_id] = mapped;
+        renderWorkflowCard(mapped);
+      });
+    }
+  } catch(e) { console.error('Init failed', e); }
+}
+
+loadInitialState();
+connectSSE();
+</script>
+</body>
+</html>

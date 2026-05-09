@@ -30,8 +30,9 @@ type Orchestrator struct {
 	toolReg   *tools.Registry
 	delivery  *delivery.SlackClient
 	config    *config.Config
-	workflows sync.Map // eventID -> *models.WorkflowState
-	seenIDs   sync.Map // eventID -> bool (deduplication)
+	eventBus  *EventBus // SSE broadcast hub for real-time UI updates
+	workflows sync.Map  // eventID -> *models.WorkflowState
+	seenIDs   sync.Map  // eventID -> bool (deduplication)
 	eventChan chan models.IntentEvent
 	wg        sync.WaitGroup
 }
@@ -42,12 +43,14 @@ func NewOrchestrator(
 	convStore *store.ConversionStore,
 	toolReg *tools.Registry,
 	slackClient *delivery.SlackClient,
+	eventBus *EventBus,
 ) *Orchestrator {
 	return &Orchestrator{
 		store:     convStore,
 		toolReg:   toolReg,
 		delivery:  slackClient,
 		config:    cfg,
+		eventBus:  eventBus,
 		eventChan: make(chan models.IntentEvent, eventChannelBuffer),
 	}
 }
@@ -118,6 +121,40 @@ func (o *Orchestrator) GetState(eventID string) (*models.WorkflowState, bool) {
 		return nil, false
 	}
 	return val.(*models.WorkflowState), true
+}
+
+// ListWorkflows returns all tracked workflow states.
+// Used by GET /api/v1/workflows to populate the dashboard on initial load.
+func (o *Orchestrator) ListWorkflows() []*models.WorkflowState {
+	var states []*models.WorkflowState
+	o.workflows.Range(func(key, value interface{}) bool {
+		states = append(states, value.(*models.WorkflowState))
+		return true
+	})
+	return states
+}
+
+// GetEventBus returns the event bus for SSE handlers to subscribe to.
+func (o *Orchestrator) GetEventBus() *EventBus {
+	return o.eventBus
+}
+
+// BroadcastConversion finds all workflows for the given user ID and broadcasts
+// a "user_converted" event via SSE. This provides instant visual feedback on the
+// dashboard when the Convert button is clicked, without waiting for the grace
+// period to end and the conversion check to run.
+func (o *Orchestrator) BroadcastConversion(userID string) {
+	if o.eventBus == nil {
+		return
+	}
+	// Broadcast a user-level conversion event — the dashboard uses this to
+	// immediately mark any active workflow card for this user as "converting"
+	o.eventBus.Publish(WorkflowUpdate{
+		EventID:   "",
+		UserID:    userID,
+		Step:      "user_converted",
+		Timestamp: time.Now(),
+	})
 }
 
 // runWorkflow executes the full durable workflow for a single IntentEvent.
@@ -204,13 +241,27 @@ func (o *Orchestrator) runWorkflow(ctx context.Context, event models.IntentEvent
 		return
 	}
 
+	// Broadcast the completed email draft to connected dashboard clients
+	// so they can display the AI-generated email in the console panel
+	if o.eventBus != nil && draft != nil {
+		o.eventBus.Publish(WorkflowUpdate{
+			EventID:    event.EventID,
+			UserID:     event.UserID,
+			Signal:     event.Signal,
+			Step:       models.StepDelivery,
+			Timestamp:  time.Now(),
+			EmailDraft: draft,
+		})
+	}
+
 	// ── Done ─────────────────────────────────────────────────────────
 	o.updateState(event.EventID, models.StepCompleted, "")
 	o.completeWorkflow(event.EventID)
 	logger.Info("🎉 workflow completed successfully")
 }
 
-// updateState atomically updates the workflow state for a given event.
+// updateState atomically updates the workflow state for a given event
+// and broadcasts the transition to all connected SSE clients.
 func (o *Orchestrator) updateState(eventID string, step models.WorkflowStep, errMsg string) {
 	val, ok := o.workflows.Load(eventID)
 	if !ok {
@@ -220,6 +271,18 @@ func (o *Orchestrator) updateState(eventID string, step models.WorkflowStep, err
 	state.CurrentStep = step
 	state.Error = errMsg
 	o.workflows.Store(eventID, state)
+
+	// Broadcast state change to all connected SSE dashboard clients
+	if o.eventBus != nil {
+		o.eventBus.Publish(WorkflowUpdate{
+			EventID:   eventID,
+			UserID:    state.UserID,
+			Signal:    state.Signal,
+			Step:      step,
+			Timestamp: time.Now(),
+			Error:     errMsg,
+		})
+	}
 }
 
 // completeWorkflow marks a workflow as finished with a completion timestamp.

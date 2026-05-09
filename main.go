@@ -46,8 +46,11 @@ func main() {
 	// 3. Slack Delivery Client
 	slackClient := delivery.NewSlackClient(cfg.SlackWebhookURL)
 
-	// 4. Workflow Orchestrator
-	orchestrator := workflow.NewOrchestrator(cfg, convStore, toolReg, slackClient)
+	// 4. SSE Event Bus — broadcasts workflow state transitions to connected dashboard clients
+	eventBus := workflow.NewEventBus()
+
+	// 5. Workflow Orchestrator
+	orchestrator := workflow.NewOrchestrator(cfg, convStore, toolReg, slackClient, eventBus)
 
 	// ── Start Orchestrator ───────────────────────────────────────────
 	ctx, cancel := context.WithCancel(context.Background())
@@ -136,6 +139,15 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) {
 	r.statusCode = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+// Flush delegates to the underlying ResponseWriter's Flush method.
+// This is critical for SSE streaming — without it, the Flusher type assertion
+// in the SSE handler fails and returns 500.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // printBanner displays a startup banner with quick-start instructions.
